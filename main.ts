@@ -31,6 +31,7 @@ const MAX_SLIPPAGE_BPS = 10_000;
 let boughtCore = false;
 let sweepPhase = 0; // 0 = next sweep sells the slice, 1 = next sweep buys it back
 let lastSweepSeq = -SWEEP_EVERY_BARS;
+let lastSoldQty = 0n; // quantity sold on the last sell leg, to buy back exactly
 
 await runBars({
   onBatch(state) {
@@ -64,11 +65,21 @@ await runBars({
       const held = state.positions.get(SYMBOL)?.qty ?? 0n;
       const sellQty = qty < held ? qty : held;
       if (sellQty <= 0n) return [];
+      lastSoldQty = sellQty;
       return [{ side: 'sell', symbol: SYMBOL, qty: sellQty, max_slippage_bps: MAX_SLIPPAGE_BPS } satisfies SellInput];
     }
 
     sweepPhase = 0;
-    const notional = state.cash < SLICE_QUOTE_UNITS ? state.cash : SLICE_QUOTE_UNITS;
+    // Buy back exactly the quantity sold, so the core position comes out
+    // whole after each cycle; fall back to the slice when nothing was sold.
+    const buyBackQty = lastSoldQty > 0n ? lastSoldQty : 0n;
+    let notional = SLICE_QUOTE_UNITS;
+    if (buyBackQty > 0n) {
+      notional =
+        (buyBackQty * close * 10n ** quoteScale) /
+        10n ** BigInt(sym.qty_scale + sym.price_scale);
+    }
+    if (notional > state.cash) notional = state.cash;
     if (notional < BigInt(state.hello.fees.min_notional_quote_units)) return [];
     return [{ side: 'buy', symbol: SYMBOL, notional_quote_units: notional, max_slippage_bps: MAX_SLIPPAGE_BPS } satisfies BuyInput];
   },
